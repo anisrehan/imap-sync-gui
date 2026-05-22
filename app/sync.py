@@ -8,6 +8,7 @@ Progress is reported via a callback so the GUI can update in real-time.
 Each sync job runs in its own thread so the UI stays responsive.
 """
 import imaplib
+import re
 import threading
 import email
 import time
@@ -128,13 +129,13 @@ def _sync_folder(src: imaplib.IMAP4, dst: imaplib.IMAP4,
                 progress_cb(account_id, folder, done, total, "Cancelled")
             return
 
-        # Fetch full message with flags
-        status, msg_data = src.uid("FETCH", uid, "(FLAGS BODY.PEEK[])")
+        # Fetch full message with flags and original internal date
+        status, msg_data = src.uid("FETCH", uid, "(FLAGS INTERNALDATE BODY.PEEK[])")
         if status != "OK" or not msg_data or msg_data[0] is None:
             done += 1
             continue
 
-        # Parse flags and raw message bytes
+        # Parse flags, internaldate, and raw message bytes
         raw_flags = b""
         raw_message = b""
         for part in msg_data:
@@ -142,14 +143,19 @@ def _sync_folder(src: imaplib.IMAP4, dst: imaplib.IMAP4,
                 raw_flags = part[0]
                 raw_message = part[1]
 
-        # Extract flags
+        # Extract flags and original INTERNALDATE
         flags_str = ""
+        internaldate = imaplib.Time2Internaldate(time.time())
         if raw_flags:
             decoded = raw_flags.decode("utf-8", errors="replace")
             start = decoded.find("FLAGS (")
             if start != -1:
                 end = decoded.find(")", start + 7)
                 flags_str = decoded[start + 7: end] if end != -1 else ""
+            # Preserve original delivery date from source server
+            m = re.search(r'INTERNALDATE "([^"]+)"', decoded)
+            if m:
+                internaldate = f'"{m.group(1)}"'
 
         # Check deduplication via Message-ID
         try:
@@ -180,9 +186,9 @@ def _sync_folder(src: imaplib.IMAP4, dst: imaplib.IMAP4,
                 final_flags.append(v)
         imap_flags = "(" + " ".join(final_flags) + ")"
 
-        # Append message to destination
+        # Append message to destination preserving original delivery date
         try:
-            dst.append(quoted, imap_flags, imaplib.Time2Internaldate(time.time()), raw_message)
+            dst.append(quoted, imap_flags, internaldate, raw_message)
             if msg_id:
                 existing_msg_ids.add(msg_id)
         except Exception as e:
@@ -237,6 +243,9 @@ def sync_account(account: dict,
         folders = _list_folders(src)
         if not folders:
             folders = ["INBOX"]
+
+        # Sort so parent folders are always created before their children
+        folders = sorted(folders)
 
         if progress_cb:
             progress_cb(account_id, "", 0, len(folders),
