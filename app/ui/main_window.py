@@ -8,7 +8,13 @@ from tkinter import filedialog, messagebox
 from typing import Dict
 
 import ttkbootstrap as tb
-from ttkbootstrap.scrolled import ScrolledFrame
+try:
+    from ttkbootstrap import ScrolledFrame
+except ImportError:
+    try:
+        from ttkbootstrap.widgets.scrolled import ScrolledFrame
+    except ImportError:
+        from ttkbootstrap.scrolled import ScrolledFrame
 
 import app.database as db
 from app.sync import SyncManager
