@@ -3,6 +3,7 @@ Main application window powered by ttkbootstrap.
 """
 import os
 import sys
+from datetime import datetime
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from typing import Dict
@@ -19,6 +20,7 @@ except ImportError:
 import app.database as db
 from app.sync import SyncManager
 from app.ui.dialogs import AccountDialog, ServerDialog
+from app.ui.widgets import BlockList
 from app.version import APP_DESCRIPTION, APP_NAME, APP_SUBTITLE, APP_VERSION
 
 _STATE_IDLE = ("secondary", "#adb5bd")
@@ -104,11 +106,23 @@ class AboutDialog(tb.Toplevel):
 
 
 class MainWindow(tb.Window):
+    _COLUMNS = (
+        # id, heading, width, anchor
+        ("account", "Account", 230, "w"),
+        ("domain", "Domain", 120, "w"),
+        ("source", "Source", 120, "w"),
+        ("destination", "Destination", 120, "w"),
+        ("status", "Status", 95, "w"),
+        ("progress", "Progress", 75, "center"),
+        ("last_sync", "Last Sync", 130, "center"),
+        ("activity", "Activity", 260, "w"),
+    )
+
     def __init__(self):
         super().__init__(
             title=f"{APP_NAME}   -   {APP_SUBTITLE}",
             themename="flatly",
-            size=(1160, 680),
+            size=(1280, 700),
         )
         self.minsize(1040, 560)
         self._setup_styles()
@@ -117,7 +131,10 @@ class MainWindow(tb.Window):
         self._is_closing = False
         self._close_deadline_job = None
         self._close_poll_job = None
-        self._progress_widgets: Dict[int, dict] = {}
+        self._rows: Dict[int, dict] = {}
+        self._sort_col = None
+        self._sort_rev = False
+        self._syncing_selection = False
 
         try:
             icon = tk.PhotoImage(file=_asset("icon.png"))
@@ -132,13 +149,16 @@ class MainWindow(tb.Window):
         self._tick_statusbar()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
+    # ------------------------------------------------------------------
+    # Styling / menu
+    # ------------------------------------------------------------------
     def _setup_styles(self):
         style = tb.Style()
-        style.configure("Treeview", rowheight=34, font=("", 10),
+        style.configure("Treeview", rowheight=32, font=("", 10),
                         background=_ROW_ODD, fieldbackground=_ROW_ODD, borderwidth=0)
         style.configure("Treeview.Heading", font=("", 10, "bold"), padding=(8, 8),
                         background="#dbe8f7", foreground=_CARD_TEXT)
-        style.map("Treeview", background=[("selected", "#a9cdf2")],
+        style.map("Treeview", background=[("selected", "#8fbdee")],
                   foreground=[("selected", "#0b2545")])
         style.configure("TNotebook.Tab", padding=(18, 8), font=("", 10, "bold"))
 
@@ -157,6 +177,9 @@ class MainWindow(tb.Window):
 
         self.configure(menu=menubar)
 
+    # ------------------------------------------------------------------
+    # Layout
+    # ------------------------------------------------------------------
     def _build_ui(self):
         main = tb.Frame(self, padding=(8, 6, 8, 2))
         main.pack(fill="both", expand=True)
@@ -164,57 +187,24 @@ class MainWindow(tb.Window):
         container = tb.Panedwindow(main, orient="horizontal")
         container.pack(fill="both", expand=True)
 
-        left = tb.Frame(container, width=500)
+        left = tb.Frame(container, width=400)
         container.add(left, weight=0)
 
         nb = tb.Notebook(left, bootstyle="primary")
         nb.pack(fill="both", expand=True)
-
-        srv_tab = tb.Frame(nb, padding=(4, 6))
-        nb.add(srv_tab, text="   Servers   ")
-        self._build_server_tab(srv_tab)
+        self._notebook = nb
 
         acc_tab = tb.Frame(nb, padding=(4, 6))
         nb.add(acc_tab, text="   Accounts   ")
         self._build_account_tab(acc_tab)
 
+        srv_tab = tb.Frame(nb, padding=(4, 6))
+        nb.add(srv_tab, text="   Servers   ")
+        self._build_server_tab(srv_tab)
+
         right = tb.Frame(container, padding=(8, 0, 0, 0))
         container.add(right, weight=1)
-
-        hdr = tb.Frame(right)
-        hdr.pack(fill="x", pady=(0, 4))
-
-        tb.Label(hdr, text="Sync Dashboard", font=("", 13, "bold"), bootstyle="primary").pack(side="left")
-
-        toolbar = tb.Frame(hdr)
-        toolbar.pack(side="right")
-
-        tb.Button(toolbar, text="Refresh", bootstyle="secondary-outline", command=self._refresh_dashboard).pack(
-            side="right", padx=(2, 0)
-        )
-        tb.Separator(toolbar, orient="vertical").pack(side="right", padx=6, fill="y", pady=2)
-        tb.Button(toolbar, text="Stop All", bootstyle="warning-outline", command=self._stop_all).pack(
-            side="right", padx=2
-        )
-        tb.Button(toolbar, text="Stop Selected", bootstyle="warning-outline", command=self._stop_selected).pack(
-            side="right", padx=2
-        )
-        tb.Button(toolbar, text="Start All", bootstyle="success", command=self._start_all).pack(
-            side="right", padx=2
-        )
-        tb.Button(
-            toolbar,
-            text="Start Selected",
-            bootstyle="success-outline",
-            command=self._start_selected,
-        ).pack(side="right", padx=2)
-
-        tb.Separator(right).pack(fill="x", pady=(0, 6))
-
-        sf = ScrolledFrame(right, autohide=True, bootstyle="round")
-        sf.pack(fill="both", expand=True)
-        self._prog_frame = sf
-        self._prog_frame.columnconfigure(0, weight=1)
+        self._build_dashboard(right)
 
         sb = tb.Frame(self, bootstyle="dark", padding=(10, 3))
         sb.pack(fill="x", side="bottom")
@@ -227,11 +217,74 @@ class MainWindow(tb.Window):
 
         tb.Label(sb, text=f"v{APP_VERSION}", bootstyle="inverse-dark", font=("", 8)).pack(side="right")
 
+    def _build_dashboard(self, right):
+        hdr = tb.Frame(right)
+        hdr.pack(fill="x", pady=(0, 4))
+
+        tb.Label(hdr, text="Sync Dashboard", font=("", 13, "bold"), bootstyle="primary").pack(side="left")
+
+        toolbar = tb.Frame(hdr)
+        toolbar.pack(side="right")
+
+        tb.Button(toolbar, text="Stop All", bootstyle="warning-outline", command=self._stop_all).pack(
+            side="right", padx=(2, 0))
+        tb.Button(toolbar, text="Stop Selected", bootstyle="warning-outline",
+                  command=self._stop_selected).pack(side="right", padx=2)
+        tb.Button(toolbar, text="Start All", bootstyle="success", command=self._start_all).pack(
+            side="right", padx=2)
+        tb.Button(toolbar, text="Start Selected", bootstyle="success-outline",
+                  command=self._start_selected).pack(side="right", padx=2)
+
+        tb.Separator(right).pack(fill="x", pady=(0, 6))
+
+        body = tb.Frame(right)
+        body.pack(fill="both", expand=True)
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(0, weight=1)
+
+        cols = tuple(c[0] for c in self._COLUMNS)
+        tree = tb.Treeview(body, columns=cols, show="headings", selectmode="extended")
+        for cid, text, width, anchor in self._COLUMNS:
+            tree.heading(cid, text=text, command=lambda c=cid: self._sort_by(c))
+            tree.column(cid, width=width, anchor=anchor, minwidth=60)
+
+        tree.tag_configure("odd", background=_ROW_ODD)
+        tree.tag_configure("even", background=_ROW_EVEN)
+        tree.tag_configure("running", background="#dcefff")
+        tree.tag_configure("done", background="#e0f4e6")
+        tree.tag_configure("error", background="#fde2e2")
+        tree.tag_configure("stopped", background="#fff0d9")
+
+        vsb = tb.Scrollbar(body, orient="vertical", command=tree.yview, bootstyle="round")
+        hsb = tb.Scrollbar(body, orient="horizontal", command=tree.xview, bootstyle="round")
+        tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+        self._dash_tree = tree
+
+        tree.bind("<<TreeviewSelect>>", self._on_dashboard_select)
+
+        menu = tk.Menu(tree, tearoff=False)
+        menu.add_command(label="Start", command=self._start_selected)
+        menu.add_command(label="Stop", command=self._stop_selected)
+        menu.add_separator()
+        menu.add_command(label="Edit account...", command=self._edit_account)
+
+        def popup(event):
+            iid = tree.identify_row(event.y)
+            if iid and iid not in tree.selection():
+                tree.selection_set(iid)
+            menu.tk_popup(event.x_root, event.y_root)
+
+        tree.bind("<Button-3>", popup)
+        tree.bind("<Double-Button-1>", self._on_dashboard_double)
+
     def _tick_statusbar(self):
         if self._is_closing:
             return
         try:
-            account_count = len(db.get_accounts())
+            account_count = len(self._rows)
             running_count = self._sync_mgr.running_count()
             self._sb_accounts.configure(text=f"{account_count} account{'s' if account_count != 1 else ''} configured")
             if running_count:
@@ -242,45 +295,36 @@ class MainWindow(tb.Window):
             return
         self.after(2000, self._tick_statusbar)
 
+    # ------------------------------------------------------------------
+    # Servers tab
+    # ------------------------------------------------------------------
     def _build_server_tab(self, parent):
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(0, weight=1)
 
-        cols = ("name", "host", "port", "ssl")
-        self._srv_tree = tb.Treeview(parent, columns=cols, show="headings", selectmode="browse", height=10)
-        self._srv_tree.tag_configure("odd", background=_ROW_ODD)
-        self._srv_tree.tag_configure("even", background=_ROW_EVEN)
+        self._srv_list = BlockList(
+            parent, bg="#edf8ef", sel_bg="#c8ebd0",
+            border="#cfe8d5", sel_border="#2f9e5a",
+            on_double=lambda _k: self._edit_server(),
+        )
+        self._srv_list.grid(row=0, column=0, sticky="nsew")
 
-        for col, text, width, anchor in (
-            ("name", "Profile Name", 150, "w"),
-            ("host", "Host / IP", 190, "w"),
-            ("port", "Port", 55, "center"),
-            ("ssl", "SSL", 45, "center"),
-        ):
-            self._srv_tree.heading(col, text=text)
-            self._srv_tree.column(col, width=width, anchor=anchor)
-
-        vsb = tb.Scrollbar(parent, orient="vertical", command=self._srv_tree.yview, bootstyle="round")
-        self._srv_tree.configure(yscrollcommand=vsb.set)
-        self._srv_tree.grid(row=0, column=0, sticky="nsew")
-        vsb.grid(row=0, column=1, sticky="ns")
-
-        btns = tb.Frame(parent, padding=(0, 6))
-        btns.grid(row=1, column=0, columnspan=2)
+        btns = tb.Frame(parent, padding=(0, 8))
+        btns.grid(row=1, column=0)
         tb.Button(btns, text="+ Add", bootstyle="primary", width=9, command=self._add_server).pack(side="left", padx=2)
         tb.Button(btns, text="Edit", bootstyle="secondary-outline", width=9, command=self._edit_server).pack(side="left", padx=2)
         tb.Button(btns, text="Delete", bootstyle="danger-outline", width=9, command=self._delete_server).pack(side="left", padx=2)
 
     def _refresh_servers(self):
-        self._srv_tree.delete(*self._srv_tree.get_children())
-        for i, server in enumerate(db.get_servers()):
-            self._srv_tree.insert(
-                "",
-                "end",
-                tags=("even" if i % 2 else "odd",),
-                iid=str(server["id"]),
-                values=(server["name"], server["host"], server["port"], "Yes" if server["use_ssl"] else "No"),
+        keep = self._srv_list.selected()
+        self._srv_list.clear()
+        for server in db.get_servers():
+            self._srv_list.add(
+                server["id"],
+                server["name"],
+                f"{server['host']}:{server['port']}   \u00b7   {'SSL' if server['use_ssl'] else 'No SSL'}",
             )
+        self._srv_list.select(keep, notify=False)
 
     def _add_server(self):
         dlg = ServerDialog(self)
@@ -290,10 +334,10 @@ class MainWindow(tb.Window):
             self._refresh_accounts()
 
     def _edit_server(self):
-        sel = self._srv_tree.selection()
-        if not sel:
+        sid = self._srv_list.selected()
+        if sid is None:
             return
-        server = db.get_server(int(sel[0]))
+        server = db.get_server(sid)
         if not server:
             return
         dlg = ServerDialog(self, server)
@@ -303,8 +347,8 @@ class MainWindow(tb.Window):
             self._refresh_accounts()
 
     def _delete_server(self):
-        sel = self._srv_tree.selection()
-        if not sel:
+        sid = self._srv_list.selected()
+        if sid is None:
             return
         if not messagebox.askyesno(
             "Confirm Delete",
@@ -312,57 +356,54 @@ class MainWindow(tb.Window):
             parent=self,
         ):
             return
-        db.delete_server(int(sel[0]))
+        db.delete_server(sid)
         self._refresh_servers()
         self._refresh_accounts()
-        self._refresh_dashboard()
 
+    # ------------------------------------------------------------------
+    # Accounts tab
+    # ------------------------------------------------------------------
     def _build_account_tab(self, parent):
         parent.columnconfigure(0, weight=1)
         parent.rowconfigure(0, weight=1)
 
-        cols = ("src_email", "src_server", "dst_email", "dst_server")
-        self._acc_tree = tb.Treeview(parent, columns=cols, show="headings", selectmode="browse", height=10)
-        self._acc_tree.tag_configure("odd", background=_ROW_ODD)
-        self._acc_tree.tag_configure("even", background=_ROW_EVEN)
+        self._acc_list = BlockList(
+            parent,
+            on_select=self._on_account_block_select,
+            on_double=lambda _k: self._edit_account(),
+        )
+        self._acc_list.grid(row=0, column=0, sticky="nsew")
 
-        for col, text, width in (
-            ("src_email", "Source Email", 170),
-            ("src_server", "Source Server", 110),
-            ("dst_email", "Dest Email", 170),
-            ("dst_server", "Dest Server", 110),
-        ):
-            self._acc_tree.heading(col, text=text)
-            self._acc_tree.column(col, width=width)
-
-        vsb = tb.Scrollbar(parent, orient="vertical", command=self._acc_tree.yview, bootstyle="round")
-        self._acc_tree.configure(yscrollcommand=vsb.set)
-        self._acc_tree.grid(row=0, column=0, sticky="nsew")
-        vsb.grid(row=0, column=1, sticky="ns")
-
-        btns = tb.Frame(parent, padding=(0, 6))
-        btns.grid(row=1, column=0, columnspan=2)
+        btns = tb.Frame(parent, padding=(0, 8))
+        btns.grid(row=1, column=0)
         tb.Button(btns, text="+ Add", bootstyle="primary", width=9, command=self._add_account).pack(side="left", padx=2)
         tb.Button(btns, text="Edit", bootstyle="secondary-outline", width=9, command=self._edit_account).pack(side="left", padx=2)
         tb.Button(btns, text="Delete", bootstyle="danger-outline", width=9, command=self._delete_account).pack(side="left", padx=2)
         tb.Button(btns, text="CSV", bootstyle="info-outline", width=9, command=self._import_csv).pack(side="left", padx=2)
 
+    @staticmethod
+    def _account_lines(acc: dict):
+        if acc["src_email"].lower() == acc["dst_email"].lower():
+            line1 = acc["src_email"]
+        else:
+            line1 = f"{acc['src_email']}   \u2192   {acc['dst_email']}"
+        if acc["src_server_name"] == acc["dst_server_name"]:
+            line2 = acc["src_server_name"]
+        else:
+            line2 = f"{acc['src_server_name']}   \u2192   {acc['dst_server_name']}"
+        return line1, line2
+
     def _refresh_accounts(self):
-        self._acc_tree.delete(*self._acc_tree.get_children())
-        for i, account in enumerate(db.get_accounts()):
-            self._acc_tree.insert(
-                "",
-                "end",
-                tags=("even" if i % 2 else "odd",),
-                iid=str(account["id"]),
-                values=(
-                    account["src_email"],
-                    account["src_server_name"],
-                    account["dst_email"],
-                    account["dst_server_name"],
-                ),
-            )
-        self._refresh_dashboard()
+        keep = self._acc_list.selected()
+        accounts = db.get_accounts()
+
+        self._acc_list.clear()
+        for acc in accounts:
+            line1, line2 = self._account_lines(acc)
+            self._acc_list.add(acc["id"], line1, line2)
+        self._acc_list.select(keep, notify=False)
+
+        self._refresh_dashboard(accounts)
 
     def _add_account(self):
         dlg = AccountDialog(self)
@@ -370,11 +411,19 @@ class MainWindow(tb.Window):
             db.add_account(**dlg.result)
             self._refresh_accounts()
 
+    def _selected_account_id(self):
+        aid = self._acc_list.selected()
+        if aid is None:
+            sel = self._dash_tree.selection()
+            if sel:
+                aid = int(sel[0])
+        return aid
+
     def _edit_account(self):
-        sel = self._acc_tree.selection()
-        if not sel:
+        aid = self._selected_account_id()
+        if aid is None:
             return
-        account = db.get_account(int(sel[0]))
+        account = db.get_account(aid)
         if not account:
             return
         dlg = AccountDialog(self, account)
@@ -383,12 +432,13 @@ class MainWindow(tb.Window):
             self._refresh_accounts()
 
     def _delete_account(self):
-        sel = self._acc_tree.selection()
-        if not sel:
+        aid = self._selected_account_id()
+        if aid is None:
             return
         if not messagebox.askyesno("Confirm Delete", "Delete this account?", parent=self):
             return
-        db.delete_account(int(sel[0]))
+        db.delete_account(aid)
+        self._acc_list.select(None, notify=False)
         self._refresh_accounts()
 
     def _import_csv(self):
@@ -414,74 +464,161 @@ class MainWindow(tb.Window):
             messagebox.showerror("Import Error", str(exc), parent=self)
         self._refresh_accounts()
 
-    def _refresh_dashboard(self):
-        for widget in self._prog_frame.winfo_children():
-            widget.destroy()
-        self._progress_widgets.clear()
-
-        accounts = db.get_accounts()
-        if not accounts:
-            tb.Label(
-                self._prog_frame,
-                text="No accounts configured yet.\nAdd servers and accounts in the left panel.",
-                font=("", 10),
-                bootstyle="secondary",
-                justify="center",
-            ).grid(row=0, column=0, pady=40)
+    # ------------------------------------------------------------------
+    # Selection linking (left block <-> right row)
+    # ------------------------------------------------------------------
+    def _on_account_block_select(self, aid: int):
+        if self._syncing_selection:
             return
+        iid = str(aid)
+        if not self._dash_tree.exists(iid):
+            return
+        self._syncing_selection = True
+        try:
+            self._dash_tree.selection_set(iid)
+            self._dash_tree.focus(iid)
+            self._dash_tree.see(iid)
+        finally:
+            self._syncing_selection = False
 
-        for row_idx, acc in enumerate(accounts):
-            self._add_progress_row(row_idx, acc)
+    def _on_dashboard_select(self, _event=None):
+        if self._syncing_selection:
+            return
+        sel = self._dash_tree.selection()
+        if not sel:
+            return
+        self._syncing_selection = True
+        try:
+            self._acc_list.select(int(sel[-1]), notify=False, see=True)
+            self._notebook.select(0)
+        finally:
+            self._syncing_selection = False
 
-    def _add_progress_row(self, row_idx: int, acc: dict):
-        aid = acc["id"]
+    def _on_dashboard_double(self, event):
+        if self._dash_tree.identify_row(event.y):
+            self._edit_account()
 
-        card = tk.Frame(self._prog_frame, bg=_CARD_BG, highlightthickness=1,
-                        highlightbackground=_CARD_BORDER, highlightcolor=_CARD_BORDER)
-        card.grid(row=row_idx, column=0, sticky="ew", padx=10, pady=(6, 6))
-        card.columnconfigure(2, weight=1)
+    # ------------------------------------------------------------------
+    # Dashboard table
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _now_stamp() -> str:
+        return datetime.now().strftime("%Y-%m-%d %H:%M")
 
-        _, idle_hex = _STATE_IDLE
-        indicator = tk.Frame(card, width=6, bg=idle_hex)
-        indicator.grid(row=0, column=0, rowspan=4, sticky="ns")
-
-        sel_var = tk.BooleanVar(value=False)
-        tk.Checkbutton(card, variable=sel_var, bg=_CARD_BG, activebackground=_CARD_BG,
-                       highlightthickness=0, bd=0).grid(row=0, column=1, rowspan=2, padx=(10, 2), sticky="w")
-
-        tk.Label(card, text=f"{acc['src_email']}   \u2192   {acc['dst_email']}", font=("", 11, "bold"),
-                 bg=_CARD_BG, fg=_CARD_TEXT, anchor="w").grid(
-            row=0, column=2, sticky="w", padx=(0, 6), pady=(10, 0))
-
-        tk.Label(card,
-                 text=f"{acc['src_server_name']} ({acc['src_host']})  \u2192  {acc['dst_server_name']} ({acc['dst_host']})",
-                 bg=_CARD_BG, fg=_CARD_MUTED, font=("", 9), anchor="w").grid(
-            row=1, column=2, sticky="w", padx=(0, 6))
-
-        bar = tb.Progressbar(card, orient="horizontal", mode="determinate", maximum=100, value=0,
-                             bootstyle="info-striped")
-        bar.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(10, 10), pady=(8, 4))
-
-        status_var = tk.StringVar(value="Idle")
-        status_lbl = tk.Label(card, textvariable=status_var, bg=_CARD_BG, fg=idle_hex,
-                              font=("", 9, "bold"), anchor="w")
-        status_lbl.grid(row=3, column=1, columnspan=2, sticky="w", padx=(10, 6), pady=(0, 10))
-
-        btn_col = tk.Frame(card, bg=_CARD_BG)
-        btn_col.grid(row=0, column=3, rowspan=4, padx=(4, 12))
-        tb.Button(btn_col, text="Start", bootstyle="success", width=7,
-                  command=lambda a=acc: self._start_one(a)).pack(pady=(10, 3))
-        tb.Button(btn_col, text="Stop", bootstyle="warning-outline", width=7,
-                  command=lambda a=acc: self._stop_one(a)).pack(pady=(3, 10))
-
-        self._progress_widgets[aid] = {
-            "sel_var": sel_var,
-            "bar": bar,
-            "status_var": status_var,
-            "status_lbl": status_lbl,
-            "indicator": indicator,
+    def _row_from_account(self, acc: dict, old: dict = None) -> dict:
+        src_email, dst_email = acc["src_email"], acc["dst_email"]
+        account = src_email if src_email.lower() == dst_email.lower() else f"{src_email} \u2192 {dst_email}"
+        domain = src_email.split("@", 1)[1] if "@" in src_email else ""
+        row = {
+            "account": account,
+            "domain": domain,
+            "source": acc["src_server_name"],
+            "destination": acc["dst_server_name"],
+            "state": "idle",
+            "status": acc.get("last_status") or "Idle",
+            "progress": 100 if acc.get("last_status") == "Done" else 0,
+            "last_sync": acc.get("last_sync_at") or "",
+            "activity": "",
         }
+        if acc.get("last_status") == "Error":
+            row["state"] = "error"
+        elif acc.get("last_status") == "Done":
+            row["state"] = "done"
+        if old and self._sync_mgr.is_running(acc["id"]):
+            for k in ("state", "status", "progress", "activity"):
+                row[k] = old[k]
+        return row
 
+    _STATUS_TEXT = {
+        "idle": "Idle", "running": "\u25cf Running", "done": "\u2713 Done",
+        "error": "\u2715 Error", "stopped": "\u25a0 Stopped",
+    }
+
+    def _tree_values(self, row: dict) -> tuple:
+        status = self._STATUS_TEXT.get(row["state"], row["status"])
+        return (
+            row["account"], row["domain"], row["source"], row["destination"],
+            status, f"{row['progress']}%", row["last_sync"] or "\u2014", row["activity"],
+        )
+
+    def _sort_value(self, row: dict, col: str):
+        if col == "progress":
+            return row["progress"]
+        if col == "status":
+            return self._STATUS_TEXT.get(row["state"], row["status"]).lower()
+        if col == "last_sync":
+            return row["last_sync"]
+        return str(row.get(col, "")).lower()
+
+    def _refresh_dashboard(self, accounts=None):
+        if accounts is None:
+            accounts = db.get_accounts()
+        tree = self._dash_tree
+        selected = set(tree.selection())
+
+        old_rows = self._rows
+        self._rows = {}
+        tree.delete(*tree.get_children())
+        for acc in accounts:
+            row = self._row_from_account(acc, old_rows.get(acc["id"]))
+            self._rows[acc["id"]] = row
+            tree.insert("", "end", iid=str(acc["id"]), values=self._tree_values(row))
+
+        self._apply_sort()
+        self._restripe()
+
+        keep = [i for i in selected if tree.exists(i)]
+        if keep:
+            self._syncing_selection = True
+            try:
+                tree.selection_set(keep)
+            finally:
+                self._syncing_selection = False
+
+    def _restripe(self):
+        for i, iid in enumerate(self._dash_tree.get_children()):
+            row = self._rows.get(int(iid))
+            if row is None:
+                continue
+            tag = row["state"] if row["state"] != "idle" else ("even" if i % 2 else "odd")
+            self._dash_tree.item(iid, tags=(tag,))
+
+    def _sort_by(self, col: str):
+        if self._sort_col == col:
+            self._sort_rev = not self._sort_rev
+        else:
+            self._sort_col, self._sort_rev = col, False
+        self._apply_sort()
+        self._restripe()
+
+    def _apply_sort(self):
+        tree = self._dash_tree
+        for cid, text, _w, _a in self._COLUMNS:
+            arrow = ""
+            if cid == self._sort_col:
+                arrow = "  \u25bc" if self._sort_rev else "  \u25b2"
+            tree.heading(cid, text=text + arrow)
+        if not self._sort_col:
+            return
+        items = list(tree.get_children())
+        items.sort(key=lambda iid: self._sort_value(self._rows[int(iid)], self._sort_col),
+                   reverse=self._sort_rev)
+        for index, iid in enumerate(items):
+            tree.move(iid, "", index)
+
+    def _update_row(self, aid: int):
+        row = self._rows.get(aid)
+        iid = str(aid)
+        if row is None or not self._dash_tree.exists(iid):
+            return
+        self._dash_tree.item(iid, values=self._tree_values(row))
+        if self._sort_col in ("status", "progress", "last_sync"):
+            self._apply_sort()
+        self._restripe()
+
+    # ------------------------------------------------------------------
+    # Sync progress
+    # ------------------------------------------------------------------
     def _handle_progress(self, account_id: int, folder: str, done: int, total: int, msg: str):
         if self._is_closing:
             return
@@ -493,59 +630,53 @@ class MainWindow(tb.Window):
     def _apply_progress(self, account_id: int, folder: str, done: int, total: int, msg: str):
         if self._is_closing:
             return
-        widgets = self._progress_widgets.get(account_id)
-        if not widgets:
+        row = self._rows.get(account_id)
+        if row is None:
             return
 
-        widgets["status_var"].set(msg)
-        bootstyle, hex_colour = _msg_state(msg)
+        row["activity"] = msg
+        if msg.startswith("Done"):
+            stamp = self._now_stamp()
+            row.update(state="done", status="Done", progress=100, last_sync=stamp)
+            db.set_account_sync_result(account_id, "Done", stamp)
+        elif msg.startswith("Error"):
+            row.update(state="error", status="Error")
+            db.set_account_sync_result(account_id, "Error")
+        elif msg.startswith("Stopped"):
+            row.update(state="stopped", status="Stopped")
+        else:
+            row.update(state="running", status="Running")
+            if total > 0:
+                row["progress"] = min(100, int((done / total) * 100))
+        self._update_row(account_id)
 
-        try:
-            widgets["indicator"].configure(bg=hex_colour)
-            widgets["status_lbl"].configure(fg=hex_colour)
-        except tk.TclError:
-            return
-
-        bar_style = {
-            "secondary": "info-striped",
-            "info": "info-striped",
-            "success": "success",
-            "danger": "danger",
-            "warning": "warning",
-        }.get(bootstyle, "info-striped")
-
-        try:
-            widgets["bar"].configure(bootstyle=bar_style)
-        except Exception:
-            pass
-
-        if total > 0:
-            widgets["bar"]["value"] = int((done / total) * 100)
-        elif bootstyle == "success":
-            widgets["bar"]["value"] = 100
-
+    # ------------------------------------------------------------------
+    # Start / stop
+    # ------------------------------------------------------------------
     def _start_one(self, account: dict):
         self._sync_mgr.start(account, self._handle_progress)
-        widgets = self._progress_widgets.get(account["id"])
-        if widgets:
-            widgets["status_var"].set("Starting...")
-            widgets["bar"]["value"] = 0
+        row = self._rows.get(account["id"])
+        if row:
+            row.update(state="running", status="Running", progress=0, activity="Starting...")
+            self._update_row(account["id"])
 
-    def _stop_one(self, account: dict):
-        self._sync_mgr.stop(account["id"])
+    def _selected_ids(self):
+        return [int(i) for i in self._dash_tree.selection()]
 
     def _start_selected(self):
+        ids = self._selected_ids()
+        if not ids:
+            messagebox.showinfo("Start Selected", "Select one or more accounts in the table first.", parent=self)
+            return
         accounts_by_id = {a["id"]: a for a in db.get_accounts()}
-        for aid, widgets in self._progress_widgets.items():
-            if widgets["sel_var"].get():
-                account = accounts_by_id.get(aid)
-                if account:
-                    self._start_one(account)
+        for aid in ids:
+            account = accounts_by_id.get(aid)
+            if account:
+                self._start_one(account)
 
     def _stop_selected(self):
-        for aid, widgets in self._progress_widgets.items():
-            if widgets["sel_var"].get():
-                self._sync_mgr.stop(aid)
+        for aid in self._selected_ids():
+            self._sync_mgr.stop(aid)
 
     def _start_all(self):
         for acc in db.get_accounts():
@@ -554,6 +685,9 @@ class MainWindow(tb.Window):
     def _stop_all(self):
         self._sync_mgr.stop_all()
 
+    # ------------------------------------------------------------------
+    # Close handling
+    # ------------------------------------------------------------------
     def _on_close(self):
         if self._is_closing:
             return

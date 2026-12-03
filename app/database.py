@@ -48,6 +48,23 @@ def init_db() -> None:
                 created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
         """)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(accounts)")}
+        if "last_sync_at" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN last_sync_at TEXT")
+        if "last_status" not in cols:
+            conn.execute("ALTER TABLE accounts ADD COLUMN last_status TEXT")
+        conn.commit()
+
+
+def set_account_sync_result(account_id: int, status: str,
+                            synced_at: Optional[str] = None) -> None:
+    """Persist the outcome of the latest sync run for an account."""
+    with _connection() as conn:
+        conn.execute(
+            "UPDATE accounts SET last_status=?, "
+            "last_sync_at=COALESCE(?, last_sync_at) WHERE id=?",
+            (status, synced_at, account_id),
+        )
         conn.commit()
 
 
