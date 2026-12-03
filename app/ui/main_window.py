@@ -271,13 +271,23 @@ class MainWindow(tb.Window):
         menu.add_separator()
         menu.add_command(label="Edit account...", command=self._edit_account)
 
-        def popup(event):
+        def select_row(event):
             iid = tree.identify_row(event.y)
             if iid and iid not in tree.selection():
                 tree.selection_set(iid)
-            menu.tk_popup(event.x_root, event.y_root)
 
-        tree.bind("<Button-3>", popup)
+        def popup(event):
+            # Open on button *release* so the release that follows the press
+            # cannot immediately activate the first menu entry.
+            if not tree.identify_row(event.y):
+                return
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+
+        tree.bind("<Button-3>", select_row)
+        tree.bind("<ButtonRelease-3>", popup)
         tree.bind("<Double-Button-1>", self._on_dashboard_double)
 
     def _tick_statusbar(self):
