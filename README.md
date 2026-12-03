@@ -14,6 +14,8 @@ A desktop application for migrating emails between IMAP servers (e.g. Plesk → 
 ## Setup
 
 ```bash
+./setup.sh
+# or manually:
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 ```
