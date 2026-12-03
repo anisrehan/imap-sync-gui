@@ -27,6 +27,13 @@ _STATE_DONE = ("success", "#198754")
 _STATE_ERROR = ("danger", "#dc3545")
 _STATE_STOPPED = ("warning", "#fd7e14")
 
+_CARD_BG = "#f4f8fd"
+_CARD_BORDER = "#cfe0f3"
+_CARD_TEXT = "#1f2d3d"
+_CARD_MUTED = "#6c7a89"
+_ROW_ODD = "#ffffff"
+_ROW_EVEN = "#eef4fb"
+
 
 def _msg_state(msg: str) -> tuple:
     message = msg.lower()
@@ -103,7 +110,8 @@ class MainWindow(tb.Window):
             themename="flatly",
             size=(1160, 680),
         )
-        self.minsize(960, 540)
+        self.minsize(1040, 560)
+        self._setup_styles()
 
         self._sync_mgr = SyncManager()
         self._is_closing = False
@@ -124,6 +132,16 @@ class MainWindow(tb.Window):
         self._tick_statusbar()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
+    def _setup_styles(self):
+        style = tb.Style()
+        style.configure("Treeview", rowheight=34, font=("", 10),
+                        background=_ROW_ODD, fieldbackground=_ROW_ODD, borderwidth=0)
+        style.configure("Treeview.Heading", font=("", 10, "bold"), padding=(8, 8),
+                        background="#dbe8f7", foreground=_CARD_TEXT)
+        style.map("Treeview", background=[("selected", "#a9cdf2")],
+                  foreground=[("selected", "#0b2545")])
+        style.configure("TNotebook.Tab", padding=(18, 8), font=("", 10, "bold"))
+
     def _build_menu(self):
         menubar = tk.Menu(self)
 
@@ -143,14 +161,11 @@ class MainWindow(tb.Window):
         main = tb.Frame(self, padding=(8, 6, 8, 2))
         main.pack(fill="both", expand=True)
 
-        container = tb.Frame(main)
+        container = tb.Panedwindow(main, orient="horizontal")
         container.pack(fill="both", expand=True)
 
-        left = tb.Frame(container, width=415)
-        left.pack_propagate(False)
-        left.pack(side="left", fill="y")
-
-        tb.Separator(container, orient="vertical").pack(side="left", fill="y", padx=(0, 4))
+        left = tb.Frame(container, width=500)
+        container.add(left, weight=0)
 
         nb = tb.Notebook(left, bootstyle="primary")
         nb.pack(fill="both", expand=True)
@@ -164,7 +179,7 @@ class MainWindow(tb.Window):
         self._build_account_tab(acc_tab)
 
         right = tb.Frame(container, padding=(8, 0, 0, 0))
-        right.pack(side="left", fill="both", expand=True)
+        container.add(right, weight=1)
 
         hdr = tb.Frame(right)
         hdr.pack(fill="x", pady=(0, 4))
@@ -233,10 +248,12 @@ class MainWindow(tb.Window):
 
         cols = ("name", "host", "port", "ssl")
         self._srv_tree = tb.Treeview(parent, columns=cols, show="headings", selectmode="browse", height=10)
+        self._srv_tree.tag_configure("odd", background=_ROW_ODD)
+        self._srv_tree.tag_configure("even", background=_ROW_EVEN)
 
         for col, text, width, anchor in (
-            ("name", "Profile Name", 128, "w"),
-            ("host", "Host / IP", 145, "w"),
+            ("name", "Profile Name", 150, "w"),
+            ("host", "Host / IP", 190, "w"),
             ("port", "Port", 55, "center"),
             ("ssl", "SSL", 45, "center"),
         ):
@@ -256,10 +273,11 @@ class MainWindow(tb.Window):
 
     def _refresh_servers(self):
         self._srv_tree.delete(*self._srv_tree.get_children())
-        for server in db.get_servers():
+        for i, server in enumerate(db.get_servers()):
             self._srv_tree.insert(
                 "",
                 "end",
+                tags=("even" if i % 2 else "odd",),
                 iid=str(server["id"]),
                 values=(server["name"], server["host"], server["port"], "Yes" if server["use_ssl"] else "No"),
             )
@@ -305,12 +323,14 @@ class MainWindow(tb.Window):
 
         cols = ("src_email", "src_server", "dst_email", "dst_server")
         self._acc_tree = tb.Treeview(parent, columns=cols, show="headings", selectmode="browse", height=10)
+        self._acc_tree.tag_configure("odd", background=_ROW_ODD)
+        self._acc_tree.tag_configure("even", background=_ROW_EVEN)
 
         for col, text, width in (
-            ("src_email", "Source Email", 145),
-            ("src_server", "Source Server", 90),
-            ("dst_email", "Dest Email", 145),
-            ("dst_server", "Dest Server", 90),
+            ("src_email", "Source Email", 170),
+            ("src_server", "Source Server", 110),
+            ("dst_email", "Dest Email", 170),
+            ("dst_server", "Dest Server", 110),
         ):
             self._acc_tree.heading(col, text=text)
             self._acc_tree.column(col, width=width)
@@ -329,10 +349,11 @@ class MainWindow(tb.Window):
 
     def _refresh_accounts(self):
         self._acc_tree.delete(*self._acc_tree.get_children())
-        for account in db.get_accounts():
+        for i, account in enumerate(db.get_accounts()):
             self._acc_tree.insert(
                 "",
                 "end",
+                tags=("even" if i % 2 else "odd",),
                 iid=str(account["id"]),
                 values=(
                     account["src_email"],
@@ -415,39 +436,43 @@ class MainWindow(tb.Window):
     def _add_progress_row(self, row_idx: int, acc: dict):
         aid = acc["id"]
 
-        card = tb.Frame(self._prog_frame, bootstyle="light")
-        card.grid(row=row_idx, column=0, sticky="ew", padx=6, pady=3)
+        card = tk.Frame(self._prog_frame, bg=_CARD_BG, highlightthickness=1,
+                        highlightbackground=_CARD_BORDER, highlightcolor=_CARD_BORDER)
+        card.grid(row=row_idx, column=0, sticky="ew", padx=10, pady=(6, 6))
         card.columnconfigure(2, weight=1)
 
         _, idle_hex = _STATE_IDLE
-        indicator = tk.Frame(card, width=5, bg=idle_hex)
-        indicator.grid(row=0, column=0, rowspan=5, sticky="ns")
+        indicator = tk.Frame(card, width=6, bg=idle_hex)
+        indicator.grid(row=0, column=0, rowspan=4, sticky="ns")
 
         sel_var = tk.BooleanVar(value=False)
-        tb.Checkbutton(card, variable=sel_var, bootstyle="primary").grid(row=0, column=1, rowspan=2, padx=(6, 2), sticky="w")
+        tk.Checkbutton(card, variable=sel_var, bg=_CARD_BG, activebackground=_CARD_BG,
+                       highlightthickness=0, bd=0).grid(row=0, column=1, rowspan=2, padx=(10, 2), sticky="w")
 
-        tb.Label(card, text=f"  {acc['src_email']}   ->   {acc['dst_email']}", font=("", 10, "bold")).grid(
-            row=0, column=2, sticky="w", padx=(0, 6), pady=(6, 0)
-        )
+        tk.Label(card, text=f"{acc['src_email']}   \u2192   {acc['dst_email']}", font=("", 11, "bold"),
+                 bg=_CARD_BG, fg=_CARD_TEXT, anchor="w").grid(
+            row=0, column=2, sticky="w", padx=(0, 6), pady=(10, 0))
 
-        tb.Label(
-            card,
-            text=f"  {acc['src_server_name']} ({acc['src_host']}) -> {acc['dst_server_name']} ({acc['dst_host']})",
-            bootstyle="secondary",
-            font=("", 8),
-        ).grid(row=1, column=2, sticky="w", padx=(0, 6))
+        tk.Label(card,
+                 text=f"{acc['src_server_name']} ({acc['src_host']})  \u2192  {acc['dst_server_name']} ({acc['dst_host']})",
+                 bg=_CARD_BG, fg=_CARD_MUTED, font=("", 9), anchor="w").grid(
+            row=1, column=2, sticky="w", padx=(0, 6))
 
-        bar = tb.Progressbar(card, orient="horizontal", mode="determinate", maximum=100, value=0, bootstyle="info-striped")
-        bar.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(8, 6), pady=(4, 2))
+        bar = tb.Progressbar(card, orient="horizontal", mode="determinate", maximum=100, value=0,
+                             bootstyle="info-striped")
+        bar.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(10, 10), pady=(8, 4))
 
         status_var = tk.StringVar(value="Idle")
-        status_lbl = tb.Label(card, textvariable=status_var, bootstyle="secondary", font=("", 8))
-        status_lbl.grid(row=3, column=1, columnspan=2, sticky="w", padx=(8, 6), pady=(0, 6))
+        status_lbl = tk.Label(card, textvariable=status_var, bg=_CARD_BG, fg=idle_hex,
+                              font=("", 9, "bold"), anchor="w")
+        status_lbl.grid(row=3, column=1, columnspan=2, sticky="w", padx=(10, 6), pady=(0, 10))
 
-        btn_col = tb.Frame(card)
-        btn_col.grid(row=0, column=3, rowspan=4, padx=(4, 8))
-        tb.Button(btn_col, text="Start", bootstyle="success-outline", width=6, command=lambda a=acc: self._start_one(a)).pack(pady=2)
-        tb.Button(btn_col, text="Stop", bootstyle="warning-outline", width=6, command=lambda a=acc: self._stop_one(a)).pack(pady=2)
+        btn_col = tk.Frame(card, bg=_CARD_BG)
+        btn_col.grid(row=0, column=3, rowspan=4, padx=(4, 12))
+        tb.Button(btn_col, text="Start", bootstyle="success", width=7,
+                  command=lambda a=acc: self._start_one(a)).pack(pady=(10, 3))
+        tb.Button(btn_col, text="Stop", bootstyle="warning-outline", width=7,
+                  command=lambda a=acc: self._stop_one(a)).pack(pady=(3, 10))
 
         self._progress_widgets[aid] = {
             "sel_var": sel_var,
@@ -477,7 +502,7 @@ class MainWindow(tb.Window):
 
         try:
             widgets["indicator"].configure(bg=hex_colour)
-            widgets["status_lbl"].configure(bootstyle=bootstyle)
+            widgets["status_lbl"].configure(fg=hex_colour)
         except tk.TclError:
             return
 
